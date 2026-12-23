@@ -1,0 +1,37 @@
+x-app: &app {build: ., env_file: .env, restart: on-failure}
+services:
+  redis:
+    image: "redis:7-alpine"
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 3s, retries: 20}
+  db:
+    image: postgres:16-alpine
+    environment: {POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-sentinel}"}
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "postgres"], interval: 3s, retries: 20}
+  api:
+    <<: *app
+    command: uvicorn app.main:app --host 0.0.0.0
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["artifacts:/app/artifacts"]
+    environment:
+      REDIS_URL: "redis://redis:6379"
+      DATABASE_URL: "postgresql://postgres:${POSTGRES_PASSWORD:-sentinel}@db/postgres"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 3s
+      retries: 30
+      start_period: 10s
+    depends_on: {db: {condition: service_healthy}, redis: {condition: service_healthy}}
+  consumer:
+    <<: *app
+    command: python -m app.stream consume
+    environment: {REDIS_URL: "redis://redis:6379", API: "http://api:8000"}
+    depends_on: {api: {condition: service_healthy}, redis: {condition: service_healthy}}
+  producer:
+    <<: *app
+    command: python -m app.stream produce
+    environment: {REDIS_URL: "redis://redis:6379"}
+    depends_on: {redis: {condition: service_healthy}}
+volumes:
+  pgdata:
+  artifacts:

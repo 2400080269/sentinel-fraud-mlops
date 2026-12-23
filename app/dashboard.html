@@ -1,0 +1,28 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SENTINEL</title>
+<style>:root{color-scheme:light dark}body{font:14px system-ui;max-width:1150px;margin:auto;padding:16px}table{width:100%;border-collapse:collapse}td,th{padding:6px;border-bottom:1px solid #8884;text-align:left}button,input,select{padding:6px;margin:2px}.BLOCK{color:#e5484d;font-weight:600}.REVIEW{color:#d98e04;font-weight:600}.APPROVE{color:#2f9e62;font-weight:600}.meta{padding:8px 10px;border:1px solid #8884;border-radius:6px;margin:8px 0;font-size:13px}</style>
+<h1>SENTINEL fraud desk</h1>
+<form id="f"><input id="u" placeholder="Username" required><input id="p" type="password" placeholder="Password" required><button>Log in</button></form>
+<div id="bar" hidden>
+  <span id="who"></span>
+  <select id="flt" onchange="load()"><option value="">All</option><option value="review=PENDING">Pending review</option><option value="decision=BLOCK">Blocked</option><option value="decision=REVIEW">Review queue</option></select>
+  <button onclick="call('/drift').then(show)">Check drift</button>
+  <button onclick="call('/dlq').then(show)">Inspect DLQ</button>
+  <button onclick="call('/promote','POST').then(r=>{show(r);loadModel()})">Promote challenger</button>
+  <button onclick="call('/retrain','POST').then(r=>{show(r);loadModel()})">Retrain (feedback)</button>
+  <button onclick="logout()">Log out</button>
+</div>
+<div id="meta" class="meta" hidden></div>
+<pre id="o"></pre>
+<div style="overflow-x:auto"><table><thead><tr><th>ID<th>User<th>Amount<th>Prob (Cal.)<th>Shadow<th>Exp. Loss<th>Decision<th>Top SHAP reasons<th>Review<th>Reviewer</tr></thead><tbody id="b"></tbody></table></div>
+<script>
+let token='';const $=i=>document.getElementById(i),show=d=>$('o').textContent=JSON.stringify(d,null,1);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+async function call(url,method='GET',body){const h={'Content-Type':'application/json'};if(token)h.Authorization='Bearer '+token;const r=await fetch(url,{method,body,headers:h});const txt=await r.text();let d;try{d=JSON.parse(txt)}catch{d={detail:txt||r.statusText}}if(!r.ok){show(d);throw d}return d}
+async function loadModel(){const m=await call('/model');const c=m.champion,mt=m.metrics[c],t=m.thresholds[c];$('meta').hidden=false;$('meta').textContent=`Champion: ${c} (${m.dataset||'synthetic'}) | PR-AUC: ${mt.pr_auc} | Recall@1%FPR: ${mt.recall_at_1pct_fpr} | Brier: ${mt.brier_raw} -> ${mt.brier_calibrated} | Cost savings: ${mt.cost_savings_pct}% | Thresholds: review>=${(t.review*100).toFixed(1)}%, block>=${(t.block*100).toFixed(1)}% | Feedback: ${m.feedback_samples}`}
+$('f').onsubmit=async e=>{e.preventDefault();$('o').textContent='';token=(await call('/login','POST',JSON.stringify({username:$('u').value,password:$('p').value}))).token;$('who').textContent='Signed in: '+$('u').value;$('f').hidden=true;$('bar').hidden=false;await loadModel();load()};
+function logout(){token='';$('f').hidden=false;$('bar').hidden=true;$('meta').hidden=true;$('b').innerHTML='';$('o').textContent=''}
+let rows=[];
+async function load(){const q=$('flt').value;rows=await call('/transactions'+(q?'?'+q:''));$('b').innerHTML=rows.map((t,i)=>`<tr><td>${esc(t.id)}<td>${esc(t.user_id)}<td>${t.amount.toFixed(2)}<td>${(t.score*100).toFixed(1)}%<td>${(t.shadow*100).toFixed(1)}%<td>$${(t.expected_loss??0).toFixed(2)}<td class="${esc(t.decision)}">${esc(t.decision)}<td>${t.reasons.map(r=>esc(r[0])+' '+(r[1]>0?'+':'')+r[1].toFixed(2)).join(', ')}<td>${t.review=='PENDING'?`<button onclick="mark(${i},'FRAUD')">Fraud</button><button onclick="mark(${i},'SAFE')">Safe</button>`:esc(t.review)}<td>${esc(t.reviewer||'-')}`).join('')}
+async function mark(i,v){await call('/review/'+encodeURIComponent(rows[i].id)+'/'+v,'POST');load()}
+setInterval(()=>token&&load(),3000);
+</script>

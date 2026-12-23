@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: sentinel-fraud
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_PASSWORD
+        generateValue: true
+      - key: ANALYST_PASSWORD
+        generateValue: true
+      - key: PREDICT_API_KEY
+        generateValue: true
+      - key: LOCAL_STREAM
+        value: "1"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: sentinel-db
+          property: connectionString
+
+databases:
+  - name: sentinel-db
+    plan: free
+    postgresMajorVersion: "16"

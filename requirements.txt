@@ -1,0 +1,14 @@
+fastapi
+uvicorn
+sqlalchemy
+psycopg2-binary
+redis
+numpy
+scikit-learn
+xgboost
+lightgbm
+joblib
+PyJWT
+prometheus-client
+httpx
+pytest

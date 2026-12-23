@@ -1,0 +1,8 @@
+.env
+.venv/
+artifacts/
+__pycache__/
+.pytest_cache/
+*.db
+*.db-*
+data/*.csv
