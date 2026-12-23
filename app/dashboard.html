@@ -1,39 +1,119 @@
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SENTINEL</title>
-<style>:root{color-scheme:light dark}body{font:14px system-ui;max-width:1150px;margin:auto;padding:16px}table{width:100%;border-collapse:collapse}td,th{padding:6px;border-bottom:1px solid #8884;text-align:left}button,input,select{padding:6px;margin:2px}.BLOCK{color:#e5484d;font-weight:600}.REVIEW{color:#d98e04;font-weight:600}.APPROVE{color:#2f9e62;font-weight:600}.meta{padding:8px 10px;border:1px solid #8884;border-radius:6px;margin:8px 0;font-size:13px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0}.pill{font-size:12px;padding:3px 8px;border:1px solid #8886;border-radius:999px}</style>
-<h1>SENTINEL fraud desk</h1>
-<div id="auth" class="row">
-  <form id="f" class="row"><input id="u" placeholder="Username" required><input id="p" type="password" placeholder="Password" required><button>Log in</button></form>
-  <span id="demo" class="row" hidden>
-    <button type="button" onclick="demoLogin('analyst')">Try as Analyst</button>
-    <button type="button" onclick="demoLogin('admin')">Try as Admin</button>
-  </span>
-  <span id="session" class="row" hidden><span id="who" class="pill"></span><button type="button" onclick="logout()">Log out</button></span>
+<style>
+:root{color-scheme:light dark}
+body{font:14px system-ui;max-width:1180px;margin:auto;padding:16px}
+table{width:100%;border-collapse:collapse}
+td,th{padding:6px;border-bottom:1px solid #8884;text-align:left}
+button,input,select{padding:6px 10px;margin:2px;border-radius:6px}
+.BLOCK{color:#e5484d;font-weight:600}.REVIEW{color:#d98e04;font-weight:600}.APPROVE{color:#2f9e62;font-weight:600}
+.meta{padding:8px 10px;border:1px solid #8884;border-radius:8px;margin:8px 0;font-size:13px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0}
+.topbar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;border-bottom:1px solid #8884;padding-bottom:10px;margin-bottom:10px}
+.switcher{display:flex;background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:3px;gap:4px}
+.role-pill{padding:5px 12px;border-radius:7px;border:none;background:transparent;color:#94a3b8;font-size:12px;font-weight:600;cursor:pointer;margin:0}
+.role-pill:hover{color:#f8fafc}
+.role-pill.active-viewer{background:#1e293b;color:#e2e8f0}
+.role-pill.active-analyst{background:rgba(56,189,248,.18);color:#7dd3fc;box-shadow:inset 0 0 0 1px rgba(56,189,248,.4)}
+.role-pill.active-admin{background:rgba(16,185,129,.18);color:#6ee7b7;box-shadow:inset 0 0 0 1px rgba(16,185,129,.4)}
+.jwt-btn{font-family:monospace;font-size:11px;padding:6px 10px;border-radius:8px;border:1px solid #334155;background:#0b1120;color:#94a3b8;cursor:pointer}
+.rbac-locked{opacity:.5;cursor:not-allowed}
+</style>
+
+<div class="topbar">
+  <h1 style="margin:0">SENTINEL fraud desk</h1>
+  <div id="rbac-bar" class="row" style="margin:0">
+    <div id="switcher" class="switcher" hidden>
+      <button id="btn-role-viewer" type="button" onclick="switchRole('viewer')" class="role-pill">Read-Only</button>
+      <button id="btn-role-analyst" type="button" onclick="switchRole('analyst')" class="role-pill">Analyst</button>
+      <button id="btn-role-admin" type="button" onclick="switchRole('admin')" class="role-pill">Admin</button>
+    </div>
+    <button id="jwt-inspector-btn" type="button" onclick="toggleJwtDrawer()" class="jwt-btn" title="Inspect active JWT & RBAC scopes">JWT: Read-Only</button>
+    <button id="cred-toggle" type="button" onclick="toggleLoginForm()" hidden>Sign in</button>
+    <button id="logout-btn" type="button" onclick="switchRole('viewer')" hidden>Log out</button>
+  </div>
 </div>
+
+<form id="f" class="row" hidden><input id="u" placeholder="Username" required><input id="p" type="password" placeholder="Password" required><button>Log in</button></form>
+
+<div id="jwt-drawer" style="display:none;position:fixed;top:64px;right:24px;width:340px;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:14px;z-index:999;box-shadow:0 16px 40px rgba(0,0,0,.6);font-size:12px;">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+    <strong style="color:#38bdf8;">Active Session &amp; RBAC Claims</strong>
+    <button type="button" onclick="toggleJwtDrawer()" style="background:none;border:none;color:#94a3b8;cursor:pointer;">✕</button>
+  </div>
+  <pre id="jwt-claims-view" style="margin:0;padding:10px;background:#020617;border-radius:8px;color:#cbd5e1;overflow-x:auto;font-size:11px;"></pre>
+</div>
+
 <div id="bar" class="row" hidden>
-  <span id="ro" class="pill" hidden>Read-only live view</span>
   <select id="flt" onchange="load()"><option value="">All</option><option value="review=PENDING">Pending review</option><option value="decision=BLOCK">Blocked</option><option value="decision=REVIEW">Review queue</option></select>
-  <button onclick="call('/drift').then(show)">Check drift</button>
-  <button onclick="act('/dlq','GET','Admin')">Inspect DLQ</button>
-  <button onclick="act('/promote','POST','Admin',loadModel)">Promote challenger</button>
-  <button onclick="act('/retrain','POST','Admin',loadModel)">Retrain (feedback)</button>
+  <button data-requires="can_view" onclick="call('/drift').then(show)">Check drift</button>
+  <button data-requires="can_dlq" onclick="runAction('/dlq','GET','can_dlq','Admin')">Inspect DLQ</button>
+  <button data-requires="can_promote" onclick="runAction('/promote','POST','can_promote','Admin',loadModel)">Promote challenger</button>
+  <button data-requires="can_retrain" onclick="runAction('/retrain','POST','can_retrain','Admin',loadModel)">Retrain (feedback)</button>
 </div>
+
 <div id="meta" class="meta" hidden></div>
 <pre id="o"></pre>
 <div style="overflow-x:auto"><table><thead><tr><th>ID<th>User<th>Amount<th>Prob (Cal.)<th>Shadow<th>Exp. Loss<th>Decision<th>Top SHAP reasons<th>Review<th>Reviewer</tr></thead><tbody id="b"></tbody></table></div>
+<div id="toast-root" style="position:fixed;bottom:20px;right:20px;display:flex;flex-direction:column;gap:8px;z-index:1000;"></div>
+
 <script>
-let token=sessionStorage.getItem('sentinel_token')||'',who=sessionStorage.getItem('sentinel_who')||'',demoMode=false,rows=[];
-const $=i=>document.getElementById(i),show=d=>$('o').textContent=JSON.stringify(d,null,1);
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-async function call(url,method='GET',body){const h={'Content-Type':'application/json'};if(token)h.Authorization='Bearer '+token;const r=await fetch(url,{method,body,headers:h});const txt=await r.text();let d;try{d=JSON.parse(txt)}catch{d={detail:txt||r.statusText}}if(!r.ok){if(r.status===401&&token)logout();show(d);throw d}return d}
-async function act(url,method='GET',needed='Analyst',onOk=null){if(!token){show({detail:`Sign in as ${needed} (or click 'Try as ${needed}') to run this action.`});return}const d=await call(url,method);show(d);if(onOk)await onOk();return d}
-function syncUI(){const signed=Boolean(token);$('f').hidden=signed;$('demo').hidden=signed||!demoMode;$('session').hidden=!signed;$('who').textContent=who;$('bar').hidden=!signed&&!demoMode;$('ro').hidden=signed||!demoMode}
-function saveSession(t,label){token=t;who=label;sessionStorage.setItem('sentinel_token',t);sessionStorage.setItem('sentinel_who',label);$('o').textContent='';syncUI()}
-function logout(){token='';who='';sessionStorage.removeItem('sentinel_token');sessionStorage.removeItem('sentinel_who');syncUI();if(!demoMode){$('meta').hidden=true;$('b').innerHTML=''}}
-async function loadModel(){const m=await call('/model');const c=m.champion,mt=m.metrics[c],t=m.thresholds[c];$('meta').hidden=false;$('meta').textContent=`Champion: ${c} (${m.dataset||'synthetic'}) | PR-AUC: ${mt.pr_auc} | Recall@1%FPR: ${mt.recall_at_1pct_fpr} | Brier: ${mt.brier_raw} -> ${mt.brier_calibrated} | Cost savings: ${mt.cost_savings_pct}% | Thresholds: review>=${(t.review*100).toFixed(1)}%, block>=${(t.block*100).toFixed(1)}% | Feedback: ${m.feedback_samples}`}
-async function load(){if(!token&&!demoMode)return;const q=$('flt').value;rows=await call('/transactions'+(q?'?'+q:''));$('b').innerHTML=rows.map((t,i)=>`<tr><td>${esc(t.id)}<td>${esc(t.user_id)}<td>${t.amount.toFixed(2)}<td>${(t.score*100).toFixed(1)}%<td>${(t.shadow*100).toFixed(1)}%<td>$${(t.expected_loss??0).toFixed(2)}<td class="${esc(t.decision)}">${esc(t.decision)}<td>${t.reasons.map(r=>esc(r[0])+' '+(r[1]>0?'+':'')+r[1].toFixed(2)).join(', ')}<td>${t.review=='PENDING'?`<button onclick="mark(${i},'FRAUD')">Fraud</button><button onclick="mark(${i},'SAFE')">Safe</button>`:esc(t.review)}<td>${esc(t.reviewer||'-')}`).join('')}
-async function mark(i,v){if(!token){show({detail:"Click 'Try as Analyst' (or log in) to review transactions."});return}await call('/review/'+encodeURIComponent(rows[i].id)+'/'+v,'POST');load()}
-async function demoLogin(role){const d=await call('/auth/demo/'+role,'POST');saveSession(d.token,`Signed in: demo_${d.role} (${d.role})`);await loadModel();load()}
-$('f').onsubmit=async e=>{e.preventDefault();const u=$('u').value,d=await call('/login','POST',JSON.stringify({username:u,password:$('p').value}));saveSession(d.token,`Signed in: ${u} (${d.role})`);await loadModel();load()};
-(async()=>{try{const h=await call('/health');demoMode=Boolean(h.demo_mode)}catch{}syncUI();if(token||demoMode){await loadModel();load()}})();
-setInterval(()=>(token||demoMode)&&load(),3000);
+const $=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),show=d=>$('o').textContent=JSON.stringify(d,null,1);
+let currentSession={authenticated:false,role:'viewer',demo_mode:false,capabilities:{can_view:true,can_review:false,can_promote:false,can_retrain:false,can_dlq:false}},countdownTimer=null,rows=[],manualLogin=false;
+
+function showToast(msg,type='info'){const colors={info:'#38bdf8',success:'#10b981',warn:'#f59e0b',error:'#f43f5e'};const el=document.createElement('div');el.style.cssText=`background:#0f172a;color:#f8fafc;border:1px solid ${colors[type]};border-left:4px solid ${colors[type]};padding:10px 14px;border-radius:10px;font-size:12px;box-shadow:0 10px 25px rgba(0,0,0,.45);`;el.textContent=msg;$('toast-root').appendChild(el);setTimeout(()=>el.remove(),3500)}
+function getToken(){return sessionStorage.getItem('sentinel_token')||''}
+async function call(url,method='GET',body){const h={'Content-Type':'application/json'},t=getToken();if(t)h.Authorization='Bearer '+t;const r=await fetch(url,{method,body,headers:h});const txt=await r.text();let d;try{d=JSON.parse(txt)}catch{d={detail:txt||r.statusText}}if(!r.ok){if(r.status===401&&t){sessionStorage.removeItem('sentinel_token');await syncSession()}show(d);showToast(d.detail||'Request failed','error');throw d}return d}
+
+async function syncSession(){const t=getToken(),h=t?{Authorization:'Bearer '+t}:{};const r=await fetch('/auth/session',{headers:h});if(!r.ok)return;currentSession=await r.json();if(t&&!currentSession.authenticated)sessionStorage.removeItem('sentinel_token');renderRbacUI()}
+
+async function switchRole(role){
+  if(role==='viewer'){sessionStorage.removeItem('sentinel_token');await syncSession();showToast('Switched to Public Read-Only mode.','info');if(!currentSession.demo_mode){$('meta').hidden=true;$('b').innerHTML=''}return}
+  const r=await fetch(`/auth/demo/${role}`,{method:'POST'});
+  if(r.status===429){const ra=r.headers.get('Retry-After')||'a few';return showToast(`Rate limit hit — try again in ${ra}s.`,'warn')}
+  if(!r.ok)return showToast('Demo login is disabled on this environment.','error');
+  const d=await r.json();
+  sessionStorage.setItem('sentinel_token',d.access_token);
+  manualLogin=false;$('o').textContent='';
+  await syncSession();await loadModel();await load();
+  showToast(`Authenticated as ${role.toUpperCase()} (20m scoped JWT issued).`,'success');
+}
+
+function applyCapLocks(){
+  const r=(currentSession.role||'viewer').toUpperCase();
+  document.querySelectorAll('[data-requires]').forEach(el=>{
+    const cap=el.getAttribute('data-requires'),ok=Boolean(currentSession.capabilities?.[cap]);
+    el.classList.toggle('rbac-locked',!ok);
+    el.title=ok?'':`Locked in ${r} mode — switch role in top bar to test`;
+  });
+}
+
+function renderRbacUI(){
+  const r=currentSession.role||'viewer',signed=Boolean(currentSession.authenticated),demo=Boolean(currentSession.demo_mode);
+  $('switcher').hidden=!demo;
+  $('cred-toggle').hidden=!demo||signed;
+  $('logout-btn').hidden=demo||!signed;
+  $('f').hidden=signed||(demo&&!manualLogin);
+  $('bar').hidden=!signed&&!demo;
+  ['viewer','analyst','admin'].forEach(n=>{const b=$(`btn-role-${n}`);if(b)b.className='role-pill'+(r===n?` active-${n}`:'')});
+  applyCapLocks();
+  $('jwt-claims-view').textContent=JSON.stringify(currentSession,null,2);
+  if(countdownTimer)clearInterval(countdownTimer);
+  const badge=$('jwt-inspector-btn');
+  if(!currentSession.exp){badge.textContent='JWT: Read-Only';return}
+  const tick=()=>{const left=Math.max(0,currentSession.exp-Math.floor(Date.now()/1000)),m=String(Math.floor(left/60)).padStart(2,'0'),s=String(left%60).padStart(2,'0');badge.textContent=`JWT: ${r.toUpperCase()} · ${m}:${s}`;if(left===0){sessionStorage.removeItem('sentinel_token');syncSession();showToast('Session expired. Switched to Read-Only.','warn')}};
+  tick();countdownTimer=setInterval(tick,1000);
+}
+
+function toggleJwtDrawer(){const d=$('jwt-drawer');d.style.display=d.style.display==='none'?'block':'none'}
+function toggleLoginForm(){manualLogin=!manualLogin;renderRbacUI()}
+function checkCapability(cap,needed){if(!currentSession.capabilities?.[cap]){showToast(`Requires ${needed.toUpperCase()} role. Click '${needed}' in the top bar to test.`,'warn');return false}return true}
+async function runAction(url,method,cap,needed,onOk){if(!checkCapability(cap,needed))return;const d=await call(url,method);show(d);showToast(`${url} succeeded`,'success');if(onOk)await onOk();return d}
+
+async function loadModel(){if(!currentSession.authenticated&&!currentSession.demo_mode)return;const m=await call('/model');const c=m.champion,mt=m.metrics[c],t=m.thresholds[c];$('meta').hidden=false;$('meta').textContent=`Champion: ${c} (${m.dataset||'synthetic'}) | PR-AUC: ${mt.pr_auc} | Recall@1%FPR: ${mt.recall_at_1pct_fpr} | Brier: ${mt.brier_raw} -> ${mt.brier_calibrated} | Cost savings: ${mt.cost_savings_pct}% | Thresholds: review>=${(t.review*100).toFixed(1)}%, block>=${(t.block*100).toFixed(1)}% | Feedback: ${m.feedback_samples}`}
+async function load(){if(!currentSession.authenticated&&!currentSession.demo_mode)return;const q=$('flt').value;rows=await call('/transactions'+(q?'?'+q:''));$('b').innerHTML=rows.map((t,i)=>`<tr><td>${esc(t.id)}<td>${esc(t.user_id)}<td>${t.amount.toFixed(2)}<td>${(t.score*100).toFixed(1)}%<td>${(t.shadow*100).toFixed(1)}%<td>$${(t.expected_loss??0).toFixed(2)}<td class="${esc(t.decision)}">${esc(t.decision)}<td>${t.reasons.map(r=>esc(r[0])+' '+(r[1]>0?'+':'')+r[1].toFixed(2)).join(', ')}<td>${t.review=='PENDING'?`<button data-requires="can_review" onclick="mark(${i},'FRAUD')">Fraud</button><button data-requires="can_review" onclick="mark(${i},'SAFE')">Safe</button>`:esc(t.review)}<td>${esc(t.reviewer||'-')}`).join('');applyCapLocks()}
+async function mark(i,v){if(!checkCapability('can_review','Analyst'))return;await call('/review/'+encodeURIComponent(rows[i].id)+'/'+v,'POST');showToast(`Marked ${rows[i].id} as ${v}`,'success');load()}
+$('f').onsubmit=async e=>{e.preventDefault();const u=$('u').value,d=await call('/login','POST',JSON.stringify({username:u,password:$('p').value}));sessionStorage.setItem('sentinel_token',d.access_token);manualLogin=false;$('o').textContent='';await syncSession();await loadModel();await load();showToast(`Signed in as ${u} (${d.role})`,'success')};
+
+(async()=>{await syncSession();if(currentSession.authenticated||currentSession.demo_mode){await loadModel();await load()}})();
+setInterval(()=>(currentSession.authenticated||currentSession.demo_mode)&&load(),3000);
 </script>

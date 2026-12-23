@@ -1,8 +1,7 @@
-import hashlib, hmac, json, os, threading, time
+import hashlib, hmac, json, logging, os, threading, time, uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
 import joblib, jwt, numpy as np, redis, xgboost as xgb
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPBearer
 from prometheus_client import Counter, Histogram, generate_latest
@@ -94,6 +93,39 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="SENTINEL", lifespan=lifespan)
 SCORED = Counter("sentinel_scored_total", "Transactions scored", ["decision"])
 LATENCY = Histogram("sentinel_latency_seconds", "Scoring latency")
+AUDIT_LOG = logging.getLogger("sentinel.audit")
+
+ROLE_CAPABILITIES = {
+    "viewer":  {"can_view": True, "can_review": False, "can_promote": False, "can_retrain": False, "can_dlq": False},
+    "analyst": {"can_view": True, "can_review": True,  "can_promote": False, "can_retrain": False, "can_dlq": False},
+    "admin":   {"can_view": True, "can_review": True,  "can_promote": True,  "can_retrain": True,  "can_dlq": True},
+}
+
+class TokenBucketLimiter:
+    """Thread-safe per-IP token bucket limiter for public demo endpoints."""
+    def __init__(self, capacity: float = 10.0, refill_per_sec: float = 0.25):
+        self.capacity, self.refill_per_sec = capacity, refill_per_sec
+        self.buckets: dict[str, tuple[float, float]] = {}
+        self._lock = threading.Lock()
+
+    def check(self, key: str) -> None:
+        with self._lock:
+            now = time.monotonic()
+            if len(self.buckets) > 2000:
+                cutoff = now - (self.capacity / self.refill_per_sec)
+                self.buckets = {k: v for k, v in self.buckets.items() if v[1] >= cutoff}
+            tokens, last = self.buckets.get(key, (self.capacity, now))
+            tokens = min(self.capacity, tokens + (now - last) * self.refill_per_sec)
+            if tokens < 1.0:
+                retry_after = max(1, int((1.0 - tokens) / self.refill_per_sec))
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many role switches. Try again shortly.",
+                    headers={"Retry-After": str(retry_after)},
+                )
+            self.buckets[key] = (tokens - 1.0, now)
+
+demo_limiter = TokenBucketLimiter(capacity=10.0, refill_per_sec=0.25)
 
 def _verify_password(plain: str, stored: str) -> bool:
     if stored.startswith("pbkdf2_sha256$"):
@@ -107,12 +139,15 @@ def require_predict_key(x_api_key: str | None = Header(default=None)):
     if expected and (not x_api_key or not hmac.compare_digest(x_api_key, expected)):
         raise HTTPException(401, "Invalid or missing API key")
 
+def _decode_token(raw: str) -> dict:
+    try:
+        return jwt.decode(raw, SECRET, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        raise HTTPException(401, "Invalid token")
+
 def auth(*roles):
     def check(cred=Depends(HTTPBearer())):
-        try:
-            user = jwt.decode(cred.credentials, SECRET, algorithms=["HS256"])
-        except jwt.PyJWTError:
-            raise HTTPException(401, "Invalid token")
+        user = _decode_token(cred.credentials)
         if user["role"] not in roles:
             raise HTTPException(403, "Not allowed")
         return user
@@ -121,21 +156,25 @@ def auth(*roles):
 def auth_or_demo(*roles):
     def check(cred=Depends(HTTPBearer(auto_error=False))):
         if cred is not None:
-            try:
-                user = jwt.decode(cred.credentials, SECRET, algorithms=["HS256"])
-            except jwt.PyJWTError:
-                raise HTTPException(401, "Invalid token")
+            user = _decode_token(cred.credentials)
             if user["role"] not in roles:
                 raise HTTPException(403, "Not allowed")
             return user
         if os.getenv("DEMO_MODE", "0") == "1":
-            return {"sub": "demo_viewer", "role": "viewer"}
+            return {"sub": "public_viewer", "role": "viewer"}
         raise HTTPException(401, "Not authenticated")
     return check
 
-def _issue_token(username: str, role: str) -> str:
-    exp = datetime.now(timezone.utc) + timedelta(hours=2)
-    return jwt.encode({"sub": username, "role": role, "exp": exp}, SECRET, "HS256")
+def _issue_token(username: str, role: str, *, ttl_minutes: int = 120, is_demo: bool = False) -> tuple[str, dict]:
+    claims = {
+        "sub": username,
+        "role": role,
+        "is_demo": is_demo,
+        "jti": uuid.uuid4().hex[:12],
+        "scopes": [k for k, v in ROLE_CAPABILITIES[role].items() if v],
+        "exp": int(time.time()) + ttl_minutes * 60,
+    }
+    return jwt.encode(claims, SECRET, "HS256"), claims
 
 class Login(BaseModel):
     username: str
@@ -187,15 +226,66 @@ def login(body: Login):
     user = USERS.get(body.username)
     if not user or not _verify_password(body.password, user[0]):
         raise HTTPException(401, "Wrong username or password")
-    return {"token": _issue_token(body.username, user[1]), "role": user[1]}
+    tok, claims = _issue_token(body.username, user[1])
+    return {"token": tok, "access_token": tok, "token_type": "bearer",
+            "role": user[1], "exp": claims["exp"], "jti": claims["jti"]}
+
+@app.get("/auth/session")
+def session_capabilities(request: Request):
+    """Return server-verified role, scopes, and expiry for the active session."""
+    demo_enabled = os.getenv("DEMO_MODE", "0") == "1"
+    auth_hdr = request.headers.get("Authorization", "")
+    if auth_hdr.startswith("Bearer "):
+        try:
+            payload = _decode_token(auth_hdr.split(" ", 1)[1])
+            role = payload.get("role", "viewer")
+            caps = ROLE_CAPABILITIES.get(role, ROLE_CAPABILITIES["viewer"])
+            return {
+                "authenticated": True,
+                "sub": payload.get("sub"),
+                "role": role,
+                "is_demo": bool(payload.get("is_demo", False)),
+                "exp": payload.get("exp"),
+                "jti": payload.get("jti"),
+                "scopes": payload.get("scopes", [k for k, v in caps.items() if v]),
+                "capabilities": caps,
+                "demo_mode": demo_enabled,
+            }
+        except HTTPException:
+            pass
+    return {
+        "authenticated": False,
+        "sub": "public_viewer",
+        "role": "viewer",
+        "is_demo": False,
+        "exp": None,
+        "jti": None,
+        "scopes": ["can_view"],
+        "capabilities": ROLE_CAPABILITIES["viewer"],
+        "demo_mode": demo_enabled,
+    }
 
 @app.post("/auth/demo/{role}")
-def demo_login(role: str):
+def demo_login(role: str, request: Request):
+    """Issue a short-lived (20m), explicitly scoped demo JWT with per-IP rate limiting."""
     if os.getenv("DEMO_MODE", "0") != "1":
         raise HTTPException(403, "Demo login disabled")
-    if role not in {"admin", "analyst"}:
+    if role not in {"analyst", "admin"}:
         raise HTTPException(400, "Invalid role")
-    return {"token": _issue_token(f"demo_{role}", role), "role": role}
+    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
+    demo_limiter.check(f"demo:{client_ip}")
+    tok, claims = _issue_token(f"demo_{role}", role, ttl_minutes=20, is_demo=True)
+    AUDIT_LOG.info("demo_role_switch sub=%s role=%s jti=%s ip=%s", claims["sub"], role, claims["jti"], client_ip)
+    return {
+        "token": tok,
+        "access_token": tok,
+        "token_type": "bearer",
+        "role": role,
+        "is_demo": True,
+        "exp": claims["exp"],
+        "jti": claims["jti"],
+        "capabilities": ROLE_CAPABILITIES[role],
+    }
 
 def _score_event(e: Event) -> dict:
     start = time.perf_counter()

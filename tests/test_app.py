@@ -7,7 +7,7 @@ os.environ.pop("REDIS_URL", None)
 from fastapi.testclient import TestClient
 from app import train
 from app.features import Store, build
-from app.main import _normalize_db_url, _verify_password, app, bundle, store
+from app.main import _normalize_db_url, _verify_password, app, bundle, demo_limiter, store
 from app.stream import consume, local, produce
 
 c = TestClient(app)
@@ -298,4 +298,31 @@ def test_demo_mode_readonly_and_role_login():
         assert c.post("/promote", headers={"Authorization": f"Bearer {admin_tok['token']}"}).status_code == 200
         assert c.post("/promote", headers={"Authorization": f"Bearer {admin_tok['token']}"}).status_code == 200
     finally:
+        demo_limiter.buckets.clear()
+        os.environ.pop("DEMO_MODE", None)
+
+def test_session_capabilities_and_rate_limiter():
+    os.environ["DEMO_MODE"] = "1"
+    demo_limiter.buckets.clear()
+    try:
+        s0 = c.get("/auth/session").json()
+        assert s0["authenticated"] is False and s0["role"] == "viewer"
+        assert s0["capabilities"]["can_review"] is False and s0["capabilities"]["can_promote"] is False
+
+        d1 = c.post("/auth/demo/analyst").json()
+        assert d1["is_demo"] is True and d1["jti"] and d1["exp"]
+        s1 = c.get("/auth/session", headers={"Authorization": f"Bearer {d1['access_token']}"}).json()
+        assert s1["authenticated"] is True and s1["role"] == "analyst" and s1["is_demo"] is True
+        assert s1["capabilities"]["can_review"] is True and s1["capabilities"]["can_promote"] is False
+
+        d2 = c.post("/auth/demo/admin").json()
+        s2 = c.get("/auth/session", headers={"Authorization": f"Bearer {d2['access_token']}"}).json()
+        assert s2["role"] == "admin" and s2["capabilities"]["can_promote"] is True and s2["capabilities"]["can_retrain"] is True
+
+        for _ in range(8):
+            assert c.post("/auth/demo/analyst").status_code == 200
+        limited = c.post("/auth/demo/analyst")
+        assert limited.status_code == 429 and int(limited.headers["Retry-After"]) >= 1
+    finally:
+        demo_limiter.buckets.clear()
         os.environ.pop("DEMO_MODE", None)

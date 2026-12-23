@@ -34,7 +34,7 @@ Live Events ─► Redis Streams ─► Stream Consumer ─(Malformed / 4xx)─�
 - **Zero Training-Serving Skew:** Shared online/offline feature pipeline ([`app/features.py`](app/features.py)) with 4-way chronological time-split evaluation and Platt scaling probability calibration.
 - **Explainable & Cost-Optimal Decisions:** Jointly optimized 3-tier thresholds (`APPROVE` / `REVIEW` / `BLOCK`) minimizing expected fraud loss + review/false-block friction, backed by exact TreeSHAP attributions for every transaction.
 - **Closed-Loop MLOps:** Human-in-the-loop analyst review workflow feeding into shadow-gated retraining (`POST /retrain`), plus automated feature and prediction-score PSI drift monitoring (`GET /drift`).
-- **Production Hardening:** JWT role-based access (`admin`, `analyst`), optional `DEMO_MODE=1` public read-only mode + one-click demo role buttons (`Try as Analyst` / `Try as Admin`), optional constant-time `X-API-Key` protection on `/predict`, PBKDF2 password support, dead-letter queue (`tx:dlq`) inspection and replay, Prometheus `/metrics`, and automated CI testing.
+- **Production Hardening:** JWT role-based access (`admin`, `analyst`), optional `DEMO_MODE=1` public read-only mode with short-lived (20m) scoped demo JWTs, `/auth/session` capability discovery, per-IP token bucket rate limiting (`429` + `Retry-After`), optional constant-time `X-API-Key` protection on `/predict`, PBKDF2 password support, dead-letter queue (`tx:dlq`) inspection and replay, Prometheus `/metrics`, and automated CI testing.
 
 ---
 
@@ -54,7 +54,7 @@ Measured locally via `python tests/load_test.py --requests 100 --concurrency 4` 
 | P95 Latency | `124.74 ms` |
 | P99 Latency | `141.47 ms` |
 | Load Test Error Rate | `0%` (`100/100` succeeded) |
-| Automated Tests | `11/11` pytest passing |
+| Automated Tests | `14/14` pytest passing |
 
 ---
 
