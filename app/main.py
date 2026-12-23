@@ -17,9 +17,14 @@ from .features import FEATURES, Store, build
 SECRET = os.environ["JWT_SECRET"]
 USERS = {"admin": (os.environ["ADMIN_PASSWORD"], "admin"),
          "analyst": (os.environ["ANALYST_PASSWORD"], "analyst")}
-DB_URL = os.getenv("DATABASE_URL", "sqlite:///sentinel.db")
-if DB_URL.startswith("postgres://"):
-    DB_URL = DB_URL.replace("postgres://", "postgresql://", 1)
+def _normalize_db_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        return url.replace("postgres://", "postgresql+psycopg2://", 1)
+    if url.startswith("postgresql://"):
+        return url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return url
+
+DB_URL = _normalize_db_url(os.getenv("DATABASE_URL", "sqlite:///sentinel.db"))
 connect_args = {"check_same_thread": False, "timeout": 15} if DB_URL.startswith("sqlite") else {}
 engine = create_engine(DB_URL, connect_args=connect_args)
 Base = declarative_base()

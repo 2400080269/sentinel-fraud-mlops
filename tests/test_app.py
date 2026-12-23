@@ -7,7 +7,7 @@ os.environ.pop("REDIS_URL", None)
 from fastapi.testclient import TestClient
 from app import train
 from app.features import Store, build
-from app.main import _verify_password, app, bundle, store
+from app.main import _normalize_db_url, _verify_password, app, bundle, store
 from app.stream import consume, local, produce
 
 c = TestClient(app)
@@ -266,3 +266,10 @@ def test_predict_api_key_and_pbkdf2_password():
         assert c.post("/predict", json=ev, headers={"X-API-Key": "top-secret-key"}).status_code == 200
     finally:
         os.environ.pop("PREDICT_API_KEY", None)
+
+def test_postgres_url_normalizes_to_psycopg2():
+    from sqlalchemy import create_engine
+    for raw in ("postgres://u:p@h/db", "postgresql://u:p@h/db"):
+        url = _normalize_db_url(raw)
+        assert url == "postgresql+psycopg2://u:p@h/db"
+        assert create_engine(url).dialect.driver == "psycopg2"
