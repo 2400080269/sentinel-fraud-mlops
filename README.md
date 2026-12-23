@@ -1,5 +1,10 @@
 # SENTINEL — Real-Time Fraud Detection & MLOps Platform
 
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Render-46E3B7?style=for-the-badge&logo=render&logoColor=black)](https://sentinel-fraud.onrender.com)
+[![API Docs](https://img.shields.io/badge/Swagger-API_Docs-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://sentinel-fraud.onrender.com/docs)
+
+> **Note:** Hosted on Render's free tier—the first request after inactivity may take ~50 seconds to spin up.
+
 An end-to-end streaming fraud detection and MLOps system built with **FastAPI, Redis Streams, PostgreSQL, XGBoost/LightGBM, TreeSHAP, and Prometheus**. Designed to eliminate training-serving skew, score live transactions at ~89 ms median latency, and support human-in-the-loop model governance.
 
 ---
