@@ -118,6 +118,25 @@ def auth(*roles):
         return user
     return check
 
+def auth_or_demo(*roles):
+    def check(cred=Depends(HTTPBearer(auto_error=False))):
+        if cred is not None:
+            try:
+                user = jwt.decode(cred.credentials, SECRET, algorithms=["HS256"])
+            except jwt.PyJWTError:
+                raise HTTPException(401, "Invalid token")
+            if user["role"] not in roles:
+                raise HTTPException(403, "Not allowed")
+            return user
+        if os.getenv("DEMO_MODE", "0") == "1":
+            return {"sub": "demo_viewer", "role": "viewer"}
+        raise HTTPException(401, "Not authenticated")
+    return check
+
+def _issue_token(username: str, role: str) -> str:
+    exp = datetime.now(timezone.utc) + timedelta(hours=2)
+    return jwt.encode({"sub": username, "role": role, "exp": exp}, SECRET, "HS256")
+
 class Login(BaseModel):
     username: str
     password: str
@@ -155,10 +174,11 @@ def home():
 def health():
     with bundle_lock:
         champ, ver = bundle["champion"], bundle.get("version")
-    return {"status": "ok", "champion": champ, "version": ver}
+    return {"status": "ok", "champion": champ, "version": ver,
+            "demo_mode": os.getenv("DEMO_MODE", "0") == "1"}
 
 @app.get("/model")
-def model_info(user=Depends(auth("admin", "analyst"))):
+def model_info(user=Depends(auth_or_demo("admin", "analyst"))):
     with bundle_lock:
         return _model_summary(bundle)
 
@@ -167,8 +187,15 @@ def login(body: Login):
     user = USERS.get(body.username)
     if not user or not _verify_password(body.password, user[0]):
         raise HTTPException(401, "Wrong username or password")
-    exp = datetime.now(timezone.utc) + timedelta(hours=2)
-    return {"token": jwt.encode({"sub": body.username, "role": user[1], "exp": exp}, SECRET, "HS256")}
+    return {"token": _issue_token(body.username, user[1]), "role": user[1]}
+
+@app.post("/auth/demo/{role}")
+def demo_login(role: str):
+    if os.getenv("DEMO_MODE", "0") != "1":
+        raise HTTPException(403, "Demo login disabled")
+    if role not in {"admin", "analyst"}:
+        raise HTTPException(400, "Invalid role")
+    return {"token": _issue_token(f"demo_{role}", role), "role": role}
 
 def _score_event(e: Event) -> dict:
     start = time.perf_counter()
@@ -211,7 +238,7 @@ def predict(e: Event, _=Depends(require_predict_key)):
 
 @app.get("/transactions")
 def transactions(decision: str | None = None, review: str | None = None,
-                 limit: int = 50, user=Depends(auth("admin", "analyst"))):
+                 limit: int = 50, user=Depends(auth_or_demo("admin", "analyst"))):
     with Session(engine) as db:
         q = db.query(Tx)
         if decision:
@@ -250,7 +277,7 @@ def _psi(ref_col: np.ndarray, cur_col: np.ndarray) -> float:
     return round(float(((q - p) * np.log(q / p)).sum()), 3)
 
 @app.get("/drift")
-def drift(user=Depends(auth("admin", "analyst"))):
+def drift(user=Depends(auth_or_demo("admin", "analyst"))):
     """Population Stability Index per feature and calibrated score; above 0.2 means drifted."""
     with Session(engine) as db:
         rows = db.query(Tx.features, Tx.score).order_by(Tx.created.desc()).limit(500).all()

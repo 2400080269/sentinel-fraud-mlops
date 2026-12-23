@@ -9,6 +9,7 @@ Get-Content .env | Where-Object { $_ -match '=' -and -not $_.StartsWith('#') } |
     [Environment]::SetEnvironmentVariable($k.Trim(), $v.Trim())
 }
 Remove-Item Env:REDIS_URL -ErrorAction SilentlyContinue
+if (-not $env:DEMO_MODE) { $env:DEMO_MODE = "1" }
 while (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
     $Port++
 }

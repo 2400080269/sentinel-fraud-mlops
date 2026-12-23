@@ -273,3 +273,29 @@ def test_postgres_url_normalizes_to_psycopg2():
         url = _normalize_db_url(raw)
         assert url == "postgresql+psycopg2://u:p@h/db"
         assert create_engine(url).dialect.driver == "psycopg2"
+
+def test_demo_mode_readonly_and_role_login():
+    assert c.get("/health").json()["demo_mode"] is False
+    assert c.post("/auth/demo/analyst").status_code == 403
+    assert c.get("/transactions").status_code in (401, 403)
+    assert c.get("/model").status_code in (401, 403)
+    os.environ["DEMO_MODE"] = "1"
+    try:
+        assert c.get("/health").json()["demo_mode"] is True
+        assert c.get("/transactions").status_code == 200
+        assert c.get("/model").status_code == 200
+        assert c.get("/drift").status_code == 200
+        assert c.post("/promote").status_code in (401, 403)
+        assert c.post("/auth/demo/superadmin").status_code == 400
+        analyst_tok = c.post("/auth/demo/analyst").json()
+        assert analyst_tok["role"] == "analyst"
+        assert c.post("/promote", headers={"Authorization": f"Bearer {analyst_tok['token']}"}).status_code == 403
+        tx_id = uuid.uuid4().hex
+        c.post("/predict", json={"id": tx_id, "user_id": "UDEMO", "amount": 120})
+        assert c.post(f"/review/{tx_id}/SAFE", headers={"Authorization": f"Bearer {analyst_tok['token']}"}).status_code == 200
+        admin_tok = c.post("/auth/demo/admin").json()
+        assert admin_tok["role"] == "admin"
+        assert c.post("/promote", headers={"Authorization": f"Bearer {admin_tok['token']}"}).status_code == 200
+        assert c.post("/promote", headers={"Authorization": f"Bearer {admin_tok['token']}"}).status_code == 200
+    finally:
+        os.environ.pop("DEMO_MODE", None)
